@@ -38,26 +38,35 @@ bot = telebot.TeleBot(TOKEN)
 DB_FILE = "shopping.db"
 ITEMS_PER_PAGE = 7
 
-# --- ХЕЛПЕРЫ ДИЗАЙНА ---
-def make_bar(current, total, length=8, fill="🟩", empty="⬜️"):
-    if total <= 0:
-        return empty * length
-    ratio = max(0.0, min(1.0, current / total))
-    filled = int(round(ratio * length))
-    return (fill * filled) + (empty * (length - filled))
+# --- Оформление ---
+LINE = "──────────────"
+
+def heading(icon, title, subtitle=""):
+    result = f"{icon} <b>{title}</b>\n{LINE}"
+    return result + (f"\n<i>{subtitle}</i>" if subtitle else "")
 
 def fmt_money(amount):
     return f"{int(amount):,}".replace(",", " ")
 
+def money(amount):
+    return f"{fmt_money(amount)} ₽"
+
+def make_bar(current, total, length=8, fill="🟩", empty="⬜"):
+    ratio = max(0.0, min(1.0, current / total)) if total > 0 else 0
+    filled = round(ratio * length)
+    return fill * filled + empty * (length - filled)
+
+def button(label, data):
+    return types.InlineKeyboardButton(text=label, callback_data=data)
+
+def short_label(value, limit=30):
+    value = str(value)
+    return value if len(value) <= limit else value[:limit - 1] + "…"
+
 def safe_edit(chat_id, message_id, text, markup=None):
     try:
-        bot.edit_message_text(
-            chat_id=chat_id,
-            message_id=message_id,
-            text=text,
-            reply_markup=markup,
-            parse_mode="HTML"
-        )
+        bot.edit_message_text(chat_id=chat_id, message_id=message_id,
+                              text=text, reply_markup=markup, parse_mode="HTML")
     except telebot.apihelper.ApiTelegramException as e:
         if "message is not modified" not in str(e).lower():
             bot.send_message(chat_id, text, reply_markup=markup, parse_mode="HTML")
@@ -130,34 +139,26 @@ def get_user(chat_id):
         return user
 
 def get_main_menu():
-    markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
-    markup.add(
-        types.KeyboardButton("🛍 Каталог"),
-        types.KeyboardButton("🛒 Корзина")
-    )
-    markup.add(
-        types.KeyboardButton("📊 Профиль"),
-        types.KeyboardButton("🧾 История")
-    )
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2,
+                                       input_field_placeholder="Напишите товар или выберите раздел")
+    markup.row(types.KeyboardButton("🛍 Каталог"), types.KeyboardButton("🛒 Корзина"))
+    markup.row(types.KeyboardButton("📊 Профиль"), types.KeyboardButton("🧾 История"))
     return markup
 
 # --- ПРИВЕТСТВИЕ И МЕНЮ ---
 @bot.message_handler(commands=['start', 'help'])
 def send_welcome(message):
     get_user(message.chat.id)
-    text = (
-        "✨ <b>Мой Чек-Лист</b> · <i>Умный помощник покупок</i>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n\n"
-        "<blockquote>"
-        "<b>Как добавлять товары:</b>\n"
-        "📝 Текстом: <code>Молоко Магнит 80</code>\n"
-        "📸 По фото: просто отправьте снимок чека — GigaChat сам разберёт позиции."
-        "</blockquote>\n\n"
-        "<b>Быстрые команды:</b>\n"
-        "• <code>/budget 3000</code> — задать лимит на поход\n"
-        "• <code>/calc М 85 180 30</code> — рассчитать норму ккал\n\n"
-        "👇 <i>Выберите раздел в меню ниже</i>"
-    )
+    text = (heading("🛍", "Мой Чек-Лист", "Личный помощник покупок") + "\n\n"
+            "<b>Как начать</b>\n"
+            "① Отправьте товар текстом или фото чека.\n"
+            "② Выберите товары в каталоге.\n"
+            "③ Отмечайте покупки в корзине.\n\n"
+            "<b>Пример сообщения</b>\n<code>Молоко Магнит 80</code>\n\n"
+            "<b>Полезные команды</b>\n"
+            "💳 <code>/budget 3000</code> — бюджет закупки\n"
+            "🔥 <code>/calc М 85 180 30</code> — норма ккал\n\n"
+            "👇 <i>Выберите раздел в меню ниже</i>")
     bot.send_message(message.chat.id, text, parse_mode="HTML", reply_markup=get_main_menu())
 
 @bot.message_handler(func=lambda message: message.text in ["🛍 Каталог", "🛒 Корзина", "🧾 История", "📊 Профиль"])
@@ -174,25 +175,18 @@ def handle_menu(message):
 # --- ПРОФИЛЬ И ФИНАНСЫ ---
 def show_profile(message):
     user = get_user(message.chat.id)
-    total_capital = user['deposit'] + user['deferred'] + user['savings']
-    kcal_text = f"<b>{fmt_money(user['daily_kcal'])} ккал</b> / день" if user['daily_kcal'] > 0 else "<i>Не настроена</i>"
-
-    text = (
-        "📊 <b>Мой профиль</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n\n"
-        "<blockquote>"
-        f"💰 <b>Общий капитал: {fmt_money(total_capital)} ₽</b>\n\n"
-        f"📈 Вклад: <code>{fmt_money(user['deposit'])} ₽</code>\n"
-        f"⏳ Отложенные: <code>{fmt_money(user['deferred'])} ₽</code>\n"
-        f"💵 Свободные: <code>{fmt_money(user['savings'])} ₽</code>"
-        "</blockquote>\n\n"
-        "<blockquote>"
-        "🔥 <b>Норма питания:</b>\n"
-        f"{kcal_text}"
-        "</blockquote>\n\n"
-        "💡 <i>Задать бюджет:</i> <code>/budget 3000</code>\n"
-        "💡 <i>Пересчитать ккал:</i> <code>/calc М/Ж вес рост возраст</code>"
-    )
+    total = user['deposit'] + user['deferred'] + user['savings']
+    kcal = f"{fmt_money(user['daily_kcal'])} ккал / день" if user['daily_kcal'] > 0 else "Не настроена"
+    text = (heading("📊", "Мой профиль", "Баланс и настройки") + "\n\n"
+            f"💰 <b>Общий капитал · {money(total)}</b>\n\n"
+            "<blockquote>"
+            f"📈 Вклад · <b>{money(user['deposit'])}</b>\n"
+            f"⏳ Отложено · <b>{money(user['deferred'])}</b>\n"
+            f"💵 Свободно · <b>{money(user['savings'])}</b>"
+            "</blockquote>\n\n"
+            f"🔥 <b>Норма питания</b>\n{kcal}\n\n"
+            "<i>Настроить:</i> <code>/calc М 85 180 30</code>\n"
+            "<i>Бюджет закупки:</i> <code>/budget 3000</code>")
     bot.send_message(message.chat.id, text, parse_mode="HTML")
 
 @bot.message_handler(commands=['calc'])
@@ -252,43 +246,29 @@ def generate_catalog_content(chat_id, page=1):
         trip_items = conn.execute("SELECT name, shop FROM trip_items WHERE trip_id = ?", (trip_id,)).fetchall()
 
     if not catalog_items:
-        empty_text = (
-            "📭 <b>Каталог пока пуст</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n\n"
-            "Отправьте товары текстом:\n"
-            "<code>Хлеб Пятерочка 45</code>\n\n"
-            "Или просто пришлите фото чека 📸"
-        )
-        return empty_text, None
+        return (heading("🛍", "Каталог", "Пока нет товаров") + "\n\n"
+                "Отправьте товар одним сообщением:\n<code>Хлеб Пятерочка 45</code>\n\n"
+                "Или пришлите фото чека 📸", None)
 
-    trip_items_set = {(item['name'], item['shop']) for item in trip_items}
-    selected_count = len(trip_items)
-
-    text = (
-        f"🛍 <b>Каталог товаров</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"В корзине сейчас: <b>{selected_count} шт.</b> · Всего в базе: <b>{total_items}</b>\n\n"
-        f"<i>Нажимайте на позиции, чтобы добавить или убрать их из корзины:</i>"
-    )
+    selected = {(item['name'], item['shop']) for item in trip_items}
+    text = (heading("🛍", "Каталог", "Выберите товары для корзины") + "\n\n"
+            f"📦 В каталоге · <b>{total_items}</b>\n"
+            f"🛒 В корзине · <b>{len(trip_items)}</b>\n\n"
+            "<i>Нажмите на товар, чтобы добавить или убрать его.</i>")
     markup = types.InlineKeyboardMarkup(row_width=1)
-
-    for cat_item in catalog_items:
-        is_selected = (cat_item['name'], cat_item['shop']) in trip_items_set
-        icon = "✅" if is_selected else "➕"
-        btn_text = f"{icon} {cat_item['name']} · {fmt_money(cat_item['price'])} ₽  [{cat_item['shop']}]"
-        markup.add(types.InlineKeyboardButton(text=btn_text, callback_data=f"cat_{cat_item['id']}_{trip_id}_{page}"))
-
-    # Навигация по страницам с индикатором в центре
+    for item in catalog_items:
+        icon = "✅" if (item['name'], item['shop']) in selected else "＋"
+        label = f"{icon} {short_label(item['name'], 22)} · {money(item['price'])} · {short_label(item['shop'], 12)}"
+        markup.add(button(label, f"cat_{item['id']}_{trip_id}_{page}"))
     if total_pages > 1:
-        nav_buttons = []
+        nav = []
         if page > 1:
-            nav_buttons.append(types.InlineKeyboardButton(text="⬅️", callback_data=f"page_{page-1}"))
-        nav_buttons.append(types.InlineKeyboardButton(text=f"📄 {page} / {total_pages}", callback_data="noop"))
+            nav.append(button("‹", f"page_{page-1}"))
+        nav.append(button(f"{page} / {total_pages}", "noop"))
         if page < total_pages:
-            nav_buttons.append(types.InlineKeyboardButton(text="➡️", callback_data=f"page_{page+1}"))
-        markup.row(*nav_buttons)
-
-    markup.add(types.InlineKeyboardButton(text=f"🛒 Открыть корзину ({selected_count})", callback_data="go_to_cart"))
+            nav.append(button("›", f"page_{page+1}"))
+        markup.row(*nav)
+    markup.add(button(f"🛒 Корзина · {len(trip_items)}", "go_to_cart"))
     return text, markup
 
 def show_catalog(message, page=1):
@@ -313,82 +293,43 @@ def generate_trip_content(trip_id):
     with get_db() as conn:
         trip = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
         items = conn.execute("SELECT * FROM trip_items WHERE trip_id = ? ORDER BY shop ASC, id DESC", (trip_id,)).fetchall()
-
-    shop_totals = {}
-    planned_total, spent_total, items_bought = 0, 0, 0
-
+    planned = sum(item['price'] for item in items)
+    bought = [item for item in items if item['status'] == 'bought']
+    spent = sum(item['price'] for item in bought)
+    pct = round(100 * len(bought) / len(items)) if items else 0
+    body = (heading("🛒", "Корзина", "Текущая закупка") + "\n\n"
+            f"{make_bar(len(bought), len(items))} <b>{pct}%</b>\n"
+            f"<i>Куплено {len(bought)} из {len(items)}</i>\n\n")
+    shops = {}
     for item in items:
-        shop = item['shop']
-        if shop not in shop_totals:
-            shop_totals[shop] = {'items': [], 'sum': 0}
-
-        shop_totals[shop]['items'].append(item)
-        shop_totals[shop]['sum'] += item['price']
-        planned_total += item['price']
-
-        if item['status'] == 'bought':
-            spent_total += item['price']
-            items_bought += 1
-
-    total_count = len(items)
-    progress_bar = make_bar(items_bought, total_count, length=8, fill="🟩", empty="⬜️")
-    pct = int(round((items_bought / total_count) * 100)) if total_count > 0 else 0
-
-    body = (
-        f"🛒 <b>Корзина покупок</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"{progress_bar}  <b>{pct}%</b> ({items_bought}/{total_count})\n\n"
-    )
-
+        shops.setdefault(item['shop'], []).append(item)
     if not items:
-        body += "<i>Список пуст. Добавьте товары из каталога.</i>\n\n"
-    else:
-        for shop, data in shop_totals.items():
-            body += f"🏪 <b>{html.escape(shop)}</b> · <i>{fmt_money(data['sum'])} ₽</i>\n<blockquote>"
-            for item in data['items']:
-                safe_name = html.escape(item['name'])
-                icon = "🟢" if item['status'] == 'bought' else "⚪️"
-                tag = f"<s>{safe_name}</s>" if item['status'] == 'bought' else safe_name
-                body += f"{icon} {tag} — <code>{fmt_money(item['price'])} ₽</code>\n"
-            body += "</blockquote>\n"
-
-    # Блок финансов
-    body += (
-        "<blockquote>"
-        f"📝 План: <b>{fmt_money(planned_total)} ₽</b>\n"
-        f"💳 В тележке: <b>{fmt_money(spent_total)} ₽</b>"
-    )
-
+        body += "<i>Пока пусто. Добавьте товары из каталога.</i>\n\n"
+    for shop, entries in shops.items():
+        body += f"🏪 <b>{html.escape(shop)}</b> · {money(sum(i['price'] for i in entries))}\n<blockquote>"
+        for item in entries:
+            name = html.escape(item['name'])
+            if item['status'] == 'bought':
+                body += f"✅ <s>{name}</s> · <code>{money(item['price'])}</code>\n"
+            else:
+                body += f"▫️ {name} · <code>{money(item['price'])}</code>\n"
+        body += "</blockquote>\n"
+    body += ("\n<blockquote>"
+             f"📝 План · <b>{money(planned)}</b>\n"
+             f"💳 Куплено на · <b>{money(spent)}</b>")
     if trip['budget'] > 0:
-        b_fill = "🟥" if planned_total > trip['budget'] else "🟦"
-        b_bar = make_bar(planned_total, trip['budget'], length=8, fill=b_fill, empty="⬜️")
-        diff = trip['budget'] - planned_total
-        body += f"\n\n{b_bar}\n"
-        if diff < 0:
-            body += f"⚠️ Превышение бюджета на <b>{fmt_money(abs(diff))} ₽</b>"
-        else:
-            body += f"💚 Остаток: <b>{fmt_money(diff)} ₽</b> из {fmt_money(trip['budget'])} ₽"
+        remaining = trip['budget'] - planned
+        bar = make_bar(planned, trip['budget'], fill="🟥" if remaining < 0 else "🟦")
+        label = "Превышение" if remaining < 0 else "Остаток бюджета"
+        body += f"\n\n{bar}\n{'⚠️' if remaining < 0 else '💠'} {label} · <b>{money(abs(remaining))}</b>"
     body += "</blockquote>"
-
     markup = types.InlineKeyboardMarkup(row_width=1)
-
     for item in items:
-        status_symbol = "🟢" if item['status'] == 'bought' else "⚪️"
-        markup.add(types.InlineKeyboardButton(
-            text=f"{status_symbol} {item['name']} · {fmt_money(item['price'])} ₽",
-            callback_data=f"toggle_{item['id']}_{trip_id}"
-        ))
-
-    # Компактные ряды системных кнопок
-    markup.row(
-        types.InlineKeyboardButton(text="📝 Заметки", callback_data=f"export_{trip_id}"),
-        types.InlineKeyboardButton(text="✅ Всё куплено", callback_data=f"checkall_{trip_id}")
-    )
-    markup.row(
-        types.InlineKeyboardButton(text="🏁 Завершить", callback_data=f"finish_{trip_id}"),
-        types.InlineKeyboardButton(text="🗑 Очистить", callback_data=f"clearcart_{trip_id}")
-    )
-    markup.add(types.InlineKeyboardButton(text="➕ Добавить из каталога", callback_data="back_to_catalog"))
+        icon = "✅" if item['status'] == 'bought' else "▫️"
+        markup.add(button(f"{icon} {short_label(item['name'])} · {money(item['price'])}", f"toggle_{item['id']}_{trip_id}"))
+    markup.row(button("📝 Список", f"export_{trip_id}"), button("✅ Всё куплено", f"checkall_{trip_id}"))
+    markup.row(button("🏁 Завершить", f"finish_{trip_id}"), button("🗑 Очистить", f"clearcart_{trip_id}"))
+    markup.add(button("＋ Добавить из каталога", "back_to_catalog"))
     return body, markup
 
 def send_trip_message(chat_id, trip_id):
@@ -674,7 +615,7 @@ def set_budget(message):
             conn.execute("UPDATE trips SET budget = ? WHERE chat_id = ? AND status = 'active'", (val, chat_id))
             conn.commit()
 
-    bot.reply_to(message, f"💳 <b>Бюджет установлен:</b> {fmt_money(val)} ₽", parse_mode="HTML")
+    bot.reply_to(message, heading("💳", "Бюджет закупки") + f"\n\n✅ Установлен · <b>{money(val)}</b>", parse_mode="HTML")
 
 @bot.message_handler(commands=['history'])
 def show_history(message):
@@ -688,7 +629,7 @@ def show_history(message):
             bot.send_message(message.chat.id, "📭 <b>История пока пуста</b>\n\nЗавершите первую покупку в корзине.", parse_mode="HTML")
             return
 
-        text = "🧾 <b>Последние покупки</b>\n━━━━━━━━━━━━━━━━━━━━\n\n"
+        text = heading("🧾", "История покупок", "Последние 3 закупки") + "\n\n"
         for trip in trips:
             items = conn.execute(
                 "SELECT * FROM trip_items WHERE trip_id = ? AND status = 'bought'",
