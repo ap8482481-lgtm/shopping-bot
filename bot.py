@@ -36,14 +36,16 @@ if not TOKEN:
 
 bot = telebot.TeleBot(TOKEN)
 DB_FILE = "shopping.db"
-ITEMS_PER_PAGE = 7
+ITEMS_PER_PAGE = 6
 
 # --- Оформление ---
-LINE = "──────────────"
+LINE = "━━━━━━━━━━"
 
 def heading(icon, title, subtitle=""):
-    result = f"{icon} <b>{title}</b>\n{LINE}"
-    return result + (f"\n<i>{subtitle}</i>" if subtitle else "")
+    result = f"{icon} <b>{title}</b>"
+    if subtitle:
+        result += f"\n<i>{subtitle}</i>"
+    return result + f"\n{LINE}"
 
 def fmt_money(amount):
     return f"{int(amount):,}".replace(",", " ")
@@ -51,10 +53,11 @@ def fmt_money(amount):
 def money(amount):
     return f"{fmt_money(amount)} ₽"
 
-def make_bar(current, total, length=8, fill="🟩", empty="⬜"):
+def make_bar(current, total, length=10):
+    """Текстовый индикатор одинаковой ширины для разных тем Telegram."""
     ratio = max(0.0, min(1.0, current / total)) if total > 0 else 0
     filled = round(ratio * length)
-    return fill * filled + empty * (length - filled)
+    return "▰" * filled + "▱" * (length - filled)
 
 def button(label, data):
     return types.InlineKeyboardButton(text=label, callback_data=data)
@@ -289,48 +292,85 @@ def start_shopping(message):
             return
     send_trip_message(chat_id, trip['id'])
 
-def generate_trip_content(trip_id):
+CART_PAGE_SIZE = 6
+
+def generate_trip_content(trip_id, page=1):
     with get_db() as conn:
         trip = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
-        items = conn.execute("SELECT * FROM trip_items WHERE trip_id = ? ORDER BY shop ASC, id DESC", (trip_id,)).fetchall()
-    planned = sum(item['price'] for item in items)
-    bought = [item for item in items if item['status'] == 'bought']
-    spent = sum(item['price'] for item in bought)
+        items = conn.execute(
+            "SELECT * FROM trip_items WHERE trip_id = ? ORDER BY shop ASC, id DESC",
+            (trip_id,)
+        ).fetchall()
+    if trip is None:
+        return "⚠️ <b>Закупка не найдена.</b>", None
+
+    planned = sum(item["price"] for item in items)
+    bought = [item for item in items if item["status"] == "bought"]
+    spent = sum(item["price"] for item in bought)
     pct = round(100 * len(bought) / len(items)) if items else 0
-    body = (heading("🛒", "Корзина", "Текущая закупка") + "\n\n"
-            f"{make_bar(len(bought), len(items))} <b>{pct}%</b>\n"
-            f"<i>Куплено {len(bought)} из {len(items)}</i>\n\n")
-    shops = {}
-    for item in items:
-        shops.setdefault(item['shop'], []).append(item)
-    if not items:
-        body += "<i>Пока пусто. Добавьте товары из каталога.</i>\n\n"
-    for shop, entries in shops.items():
-        body += f"🏪 <b>{html.escape(shop)}</b> · {money(sum(i['price'] for i in entries))}\n<blockquote>"
-        for item in entries:
-            name = html.escape(item['name'])
-            if item['status'] == 'bought':
-                body += f"✅ <s>{name}</s> · <code>{money(item['price'])}</code>\n"
-            else:
-                body += f"▫️ {name} · <code>{money(item['price'])}</code>\n"
-        body += "</blockquote>\n"
-    body += ("\n<blockquote>"
-             f"📝 План · <b>{money(planned)}</b>\n"
-             f"💳 Куплено на · <b>{money(spent)}</b>")
-    if trip['budget'] > 0:
-        remaining = trip['budget'] - planned
-        bar = make_bar(planned, trip['budget'], fill="🟥" if remaining < 0 else "🟦")
-        label = "Превышение" if remaining < 0 else "Остаток бюджета"
-        body += f"\n\n{bar}\n{'⚠️' if remaining < 0 else '💠'} {label} · <b>{money(abs(remaining))}</b>"
-    body += "</blockquote>"
+    pages = max(1, math.ceil(len(items) / CART_PAGE_SIZE))
+    page = max(1, min(page, pages))
+    visible = items[(page - 1) * CART_PAGE_SIZE:page * CART_PAGE_SIZE]
+
+    lines = [
+        heading("🛒", "Корзина", "Текущая закупка"),
+        "",
+        f"✅ <b>Куплено · {len(bought)} из {len(items)}</b>",
+        f"{make_bar(len(bought), len(items))}  <b>{pct}%</b>",
+        "",
+        "<b>💳 Бюджет</b>",
+        f"План · <b>{money(planned)}</b>",
+        f"Куплено на · <b>{money(spent)}</b>",
+    ]
+    budget = trip["budget"]
+    if budget > 0:
+        remaining = budget - planned
+        lines.append(f"Лимит · {money(budget)}")
+        used_pct = round(100 * planned / budget)
+        lines.append(f"{make_bar(planned, budget, 8)}  <b>{used_pct}%</b>")
+        if remaining < 0:
+            lines.append(f"⚠️ <b>Сверх лимита · {money(-remaining)}</b>")
+        else:
+            lines.append(f"💚 <b>Свободно · {money(remaining)}</b>")
+    else:
+        lines.append("<i>Лимит не задан · /budget 3000</i>")
+
+    lines.extend(["", f"<b>📋 Товары</b> · <i>{page}/{pages}</i>"])
+    if not visible:
+        lines.append("<i>Добавьте товары из каталога.</i>")
+    previous_shop = None
+    for item in visible:
+        shop = item["shop"] or "Прочее"
+        if shop != previous_shop:
+            lines.append(f"🏪 <b>{html.escape(short_label(shop, 35))}</b>")
+            previous_shop = shop
+        name = html.escape(short_label(item["name"], 45))
+        if item["status"] == "bought":
+            lines.append(f"✅ <s>{name}</s> · {money(item['price'])}")
+        else:
+            lines.append(f"▫️ {name} · <b>{money(item['price'])}</b>")
+    if visible:
+        lines.extend(["", "<i>Нажмите на товар, чтобы отметить покупку.</i>"])
+
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for item in items:
-        icon = "✅" if item['status'] == 'bought' else "▫️"
-        markup.add(button(f"{icon} {short_label(item['name'])} · {money(item['price'])}", f"toggle_{item['id']}_{trip_id}"))
-    markup.row(button("📝 Список", f"export_{trip_id}"), button("✅ Всё куплено", f"checkall_{trip_id}"))
-    markup.row(button("🏁 Завершить", f"finish_{trip_id}"), button("🗑 Очистить", f"clearcart_{trip_id}"))
+    for item in visible:
+        icon = "✅" if item["status"] == "bought" else "▫️"
+        label = f"{icon} {short_label(item['name'], 25)} · {money(item['price'])}"
+        markup.add(button(label, f"toggle_{item['id']}_{trip_id}_{page}"))
+    if pages > 1:
+        nav = []
+        if page > 1:
+            nav.append(button("‹ Назад", f"cartpage_{trip_id}_{page-1}"))
+        nav.append(button(f"{page} / {pages}", "noop"))
+        if page < pages:
+            nav.append(button("Вперёд ›", f"cartpage_{trip_id}_{page+1}"))
+        markup.row(*nav)
     markup.add(button("＋ Добавить из каталога", "back_to_catalog"))
-    return body, markup
+    markup.row(button("📝 Список", f"export_{trip_id}"),
+               button("✅ Всё куплено", f"checkall_{trip_id}"))
+    markup.row(button("🏁 Завершить", f"finish_{trip_id}"),
+               button("🗑 Очистить", f"clearask_{trip_id}"))
+    return "\n".join(lines), markup
 
 def send_trip_message(chat_id, trip_id):
     text, markup = generate_trip_content(trip_id)
@@ -346,6 +386,51 @@ def callback_handler(call):
         bot.answer_callback_query(call.id)
         return
 
+    # Старые кнопки не должны менять завершённую или чужую закупку.
+    parts = data.split("_")
+    trip_position = {
+        "cat": 2, "toggle": 2, "cartpage": 1, "clearask": 1,
+        "clearcart": 1, "checkall": 1, "export": 1, "finish": 1,
+    }.get(parts[0])
+    if trip_position is not None:
+        try:
+            trip_id = int(parts[trip_position])
+        except (ValueError, IndexError):
+            bot.answer_callback_query(call.id, "Кнопка устарела")
+            return
+        with get_db() as conn:
+            active = conn.execute(
+                "SELECT id FROM trips WHERE id = ? AND chat_id = ? AND status = 'active'",
+                (trip_id, chat_id)
+            ).fetchone()
+        if not active:
+            bot.answer_callback_query(call.id, "Эта закупка уже завершена")
+            return
+
+    if data.startswith("cartpage_"):
+        _, trip_id, page = data.split("_")
+        with get_db() as conn:
+            trip = conn.execute("SELECT id FROM trips WHERE id = ? AND chat_id = ? AND status = 'active'",
+                                (int(trip_id), chat_id)).fetchone()
+        if not trip:
+            bot.answer_callback_query(call.id, "Закупка уже завершена")
+            return
+        text, markup = generate_trip_content(int(trip_id), int(page))
+        safe_edit(chat_id, call.message.message_id, text, markup)
+        bot.answer_callback_query(call.id)
+        return
+
+    if data.startswith("clearask_"):
+        _, trip_id = data.split("_")
+        markup = types.InlineKeyboardMarkup()
+        markup.row(button("🗑 Да, очистить", f"clearcart_{trip_id}"),
+                   button("‹ Назад", f"cartpage_{trip_id}_1"))
+        safe_edit(chat_id, call.message.message_id,
+                  "🗑 <b>Очистить корзину?</b>\n\nВсе товары будут удалены из текущей закупки.", markup)
+        bot.answer_callback_query(call.id)
+        return
+
+
     if data.startswith("page_"):
         page = int(data.split("_")[1])
         text, markup = generate_catalog_content(chat_id, page)
@@ -360,7 +445,11 @@ def callback_handler(call):
     elif data.startswith("cat_"):
         _, cat_id, trip_id, page = data.split("_")
         with get_db() as conn:
-            cat_item = conn.execute("SELECT * FROM catalog WHERE id = ?", (int(cat_id),)).fetchone()
+            cat_item = conn.execute("SELECT * FROM catalog WHERE id = ? AND chat_id = ?",
+                                    (int(cat_id), chat_id)).fetchone()
+            if not cat_item:
+                bot.answer_callback_query(call.id, "Товар не найден")
+                return
             trip_item = conn.execute(
                 "SELECT id FROM trip_items WHERE trip_id = ? AND name = ? AND shop = ?",
                 (int(trip_id), cat_item['name'], cat_item['shop'])
@@ -388,14 +477,17 @@ def callback_handler(call):
         bot.answer_callback_query(call.id)
 
     elif data.startswith("toggle_"):
-        _, item_id, trip_id = data.split("_")
+        parts = data.split("_")
+        _, item_id, trip_id = parts[:3]
+        page = int(parts[3]) if len(parts) > 3 else 1
         with get_db() as conn:
-            item = conn.execute("SELECT * FROM trip_items WHERE id = ?", (int(item_id),)).fetchone()
+            item = conn.execute("SELECT * FROM trip_items WHERE id = ? AND trip_id = ?",
+                                (int(item_id), int(trip_id))).fetchone()
             if item:
                 next_status = 'bought' if item['status'] == 'need' else 'need'
                 conn.execute("UPDATE trip_items SET status = ? WHERE id = ?", (next_status, int(item_id)))
                 conn.commit()
-        text, markup = generate_trip_content(int(trip_id))
+        text, markup = generate_trip_content(int(trip_id), page)
         safe_edit(chat_id, call.message.message_id, text, markup)
         bot.answer_callback_query(call.id)
 
