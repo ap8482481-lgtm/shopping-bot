@@ -30,6 +30,10 @@ threading.Thread(target=run_health_server, daemon=True).start()
 
 TOKEN = os.getenv("BOT_TOKEN")
 GIGACHAT_CREDENTIALS = os.getenv("GIGACHAT_CREDENTIALS")
+
+if not TOKEN:
+    raise ValueError("Переменная окружения BOT_TOKEN не задана или пуста!")
+
 bot = telebot.TeleBot(TOKEN)
 DB_FILE = "shopping.db"
 ITEMS_PER_PAGE = 7
@@ -162,14 +166,14 @@ def calculate_calories(message):
         weight = float(parts[2])
         height = float(parts[3])
         age = int(parts[4])
-        
+
         bmr = (10 * weight) + (6.25 * height) - (5 * age) + (5 if gender == 'М' else -161)
         daily_kcal = int(bmr * 1.2)
-        
+
         with get_db() as conn:
             conn.execute("UPDATE users SET daily_kcal = ? WHERE chat_id = ?", (daily_kcal, chat_id))
             conn.commit()
-            
+
         bot.reply_to(message, f"✅ Ваша норма: <b>{daily_kcal} ккал</b>/день. Сохранено в профиль!", parse_mode="HTML")
     except Exception:
         bot.reply_to(message, "⚠️ Ошибка формата. Пример: <code>/calc М 85 180 30</code>", parse_mode="HTML")
@@ -181,7 +185,7 @@ def generate_catalog_content(chat_id, page=1):
         if not trip:
             user = get_user(chat_id)
             cursor = conn.cursor()
-            cursor.execute("INSERT INTO trips (chat_id, date, status, budget, calorie_goal) VALUES (?, ?, 'active', 0, ?)", 
+            cursor.execute("INSERT INTO trips (chat_id, date, status, budget, calorie_goal) VALUES (?, ?, 'active', 0, ?)",
                            (chat_id, datetime.now().strftime("%d.%m.%Y %H:%M"), user['daily_kcal']))
             trip_id = cursor.lastrowid
             conn.commit()
@@ -195,14 +199,14 @@ def generate_catalog_content(chat_id, page=1):
 
         catalog_items = conn.execute("SELECT * FROM catalog WHERE chat_id = ? ORDER BY shop ASC, id DESC LIMIT ? OFFSET ?", (chat_id, ITEMS_PER_PAGE, offset)).fetchall()
         trip_items = conn.execute("SELECT name, shop FROM trip_items WHERE trip_id = ?", (trip_id,)).fetchall()
-        
+
     if not catalog_items:
         return "📭 Каталог пуст. Отправьте список товаров текстом или фото чека.", None
 
     trip_items_set = {(item['name'], item['shop']) for item in trip_items}
     text = f"🛍 <b>Каталог товаров (по магазинам)</b> <i>(Стр {page}/{total_pages})</i>\nНажмите на товар, чтобы добавить его в корзину:"
     markup = types.InlineKeyboardMarkup(row_width=1)
-    
+
     for cat_item in catalog_items:
         is_selected = (cat_item['name'], cat_item['shop']) in trip_items_set
         icon = "✅" if is_selected else "➕"
@@ -241,21 +245,21 @@ def generate_trip_content(trip_id):
 
     shop_totals = {}
     planned_total, spent_total, items_bought = 0, 0, 0
-    
+
     for item in items:
         shop = item['shop']
         if shop not in shop_totals:
             shop_totals[shop] = {'items': []}
-        
+
         shop_totals[shop]['items'].append(item)
         planned_total += item['price']
-        
+
         if item['status'] == 'bought':
             spent_total += item['price']
             items_bought += 1
 
     body = f"🛒 <b>Корзина на сегодня</b> <i>({items_bought}/{len(items)})</i>\n\n"
-    
+
     if not items:
         body += "<i>Корзина пуста. Добавьте товары из каталога.</i>\n\n"
     else:
@@ -267,10 +271,10 @@ def generate_trip_content(trip_id):
                 tag = f"<s>{safe_name}</s>" if item['status'] == 'bought' else safe_name
                 body += f"{icon} {tag} — <b>{item['price']}р</b>\n"
             body += "</blockquote>\n"
-    
+
     body += f"📝 <b>Общая сумма списка:</b> {planned_total} руб.\n"
     body += f"💳 <b>Уже в тележке (куплено):</b> {spent_total} руб.\n"
-    
+
     if trip['budget'] > 0:
         if planned_total > trip['budget']:
             body += f"⚠️ <b>Превышение:</b> ваш список больше бюджета на {planned_total - trip['budget']} руб.!"
@@ -278,13 +282,11 @@ def generate_trip_content(trip_id):
             body += f"💚 <b>Остаток средств:</b> {trip['budget'] - planned_total} руб. (из {trip['budget']} руб.)"
 
     markup = types.InlineKeyboardMarkup(row_width=1)
-    
-    # Кнопки каждого товара
+
     for item in items:
         status_symbol = "🟢" if item['status'] == 'bought' else "⚪️"
         markup.add(types.InlineKeyboardButton(text=f"{status_symbol} [{item['shop']}] {item['name']} — {item['price']}р", callback_data=f"toggle_{item['id']}_{trip_id}"))
 
-    # Новые системные кнопки для оффлайна
     markup.add(types.InlineKeyboardButton(text="📝 Экспорт для оффлайна (Заметки)", callback_data=f"export_{trip_id}"))
     markup.add(types.InlineKeyboardButton(text="✅ Отметить всё как купленное", callback_data=f"checkall_{trip_id}"))
     markup.add(types.InlineKeyboardButton(text="🏁 Сохранить чек и завершить", callback_data=f"finish_{trip_id}"))
@@ -300,7 +302,7 @@ def send_trip_message(chat_id, trip_id):
 def callback_handler(call):
     data = call.data
     chat_id = call.message.chat.id
-    
+
     if data.startswith("page_"):
         page = int(data.split("_")[1])
         text, markup = generate_catalog_content(chat_id, page)
@@ -321,11 +323,15 @@ def callback_handler(call):
         text, markup = generate_catalog_content(chat_id, int(page))
         bot.edit_message_text(chat_id=chat_id, message_id=call.message.message_id, text=text, reply_markup=markup, parse_mode="HTML")
         bot.answer_callback_query(call.id)
-        
+
     elif data == "go_to_cart":
-        bot.delete_message(chat_id, call.message.message_id)
+        try:
+            bot.delete_message(chat_id, call.message.message_id)
+        except Exception:
+            pass
         start_shopping(call.message)
-    
+        bot.answer_callback_query(call.id)
+
     elif data.startswith("toggle_"):
         _, item_id, trip_id = data.split("_")
         with get_db() as conn:
@@ -337,8 +343,7 @@ def callback_handler(call):
         text, markup = generate_trip_content(int(trip_id))
         bot.edit_message_text(chat_id=chat_id, message_id=call.message.message_id, text=text, reply_markup=markup, parse_mode="HTML")
         bot.answer_callback_query(call.id)
-        
-    # --- НОВЫЙ БЛОК: ОТМЕТИТЬ ВСЁ И ЭКСПОРТ ---
+
     elif data.startswith("checkall_"):
         _, trip_id = data.split("_")
         with get_db() as conn:
@@ -352,30 +357,30 @@ def callback_handler(call):
         _, trip_id = data.split("_")
         with get_db() as conn:
             items = conn.execute("SELECT * FROM trip_items WHERE trip_id = ? ORDER BY shop ASC, id DESC", (int(trip_id),)).fetchall()
-            
+
         if not items:
             bot.answer_callback_query(call.id, "Корзина пуста!")
             return
-            
+
         shop_dict = {}
         for item in items:
             shop = item['shop']
             if shop not in shop_dict:
                 shop_dict[shop] = []
             shop_dict[shop].append(item)
-            
+
         raw_list = ""
         for shop, shop_items in shop_dict.items():
             raw_list += f"{shop}:\n"
             for item in shop_items:
                 raw_list += f"- [ ] {item['name']} — {item['price']}р\n"
             raw_list += "\n"
-            
+
         export_text = "🛒 <b>Список для оффлайн-заметок</b>\n"
         export_text += "Нажмите на блок с текстом ниже (он скопируется в 1 касание) и вставьте его в свои Apple Notes, Google Keep или Samsung Notes:\n\n"
         export_text += f"<code>{html.escape(raw_list.strip())}</code>\n\n"
         export_text += "💡 <i>Когда выйдете из магазина (и появится интернет), нажмите в корзине «✅ Отметить всё как купленное»!</i>"
-        
+
         bot.send_message(chat_id, export_text, parse_mode="HTML")
         bot.answer_callback_query(call.id, "Готово! Сообщение отправлено.")
 
@@ -393,15 +398,15 @@ def callback_handler(call):
         with get_db() as conn:
             trip = conn.execute("SELECT budget FROM trips WHERE id = ?", (int(trip_id),)).fetchone()
             items = conn.execute("SELECT price FROM trip_items WHERE trip_id = ? AND status = 'bought'", (int(trip_id),)).fetchall()
-            
+
             spent = sum(i['price'] for i in items)
             saved = max(0, trip['budget'] - spent) if trip['budget'] > 0 else 0
-            
+
             conn.execute("UPDATE trips SET status = 'completed' WHERE id = ?", (int(trip_id),))
             if saved > 0:
                 conn.execute("UPDATE users SET savings = savings + ? WHERE chat_id = ?", (saved, chat_id))
             conn.commit()
-            
+
         if saved > 0:
             markup = types.InlineKeyboardMarkup()
             markup.add(
@@ -416,7 +421,7 @@ def callback_handler(call):
     elif data.startswith("invest_"):
         parts = data.split("_")
         action, amount = parts[1], int(parts[2])
-        
+
         with get_db() as conn:
             if action == "deposit":
                 conn.execute("UPDATE users SET deposit = deposit + ?, savings = savings - ? WHERE chat_id = ?", (amount, amount, chat_id))
@@ -425,7 +430,7 @@ def callback_handler(call):
                 conn.execute("UPDATE users SET deferred = deferred + ?, savings = savings - ? WHERE chat_id = ?", (amount, amount, chat_id))
                 target = "Отложенные платежи"
             conn.commit()
-            
+
         bot.edit_message_text(f"✅ Средства (<b>{amount} руб.</b>) успешно переведены в <b>{target}</b>.\nПроверьте 📊 Профиль.", chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML")
 
 # --- ПАРСЕР И GIGACHAT ---
@@ -451,13 +456,13 @@ def process_items_text(chat_id, text):
                     shop = word_clean.capitalize()
                 elif not re.match(r'^\d+$', word_clean):
                     name_parts.append(re.sub(r'[\(\)]+', '', word))
-            
+
             if price == 0: continue
-            
+
             name = " ".join(name_parts)
             name = re.sub(r'\s+г$', '', name, flags=re.IGNORECASE)
             name = name.strip() if name.strip() else "Товар"
-            
+
             cursor.execute("INSERT INTO catalog (chat_id, name, shop, price, calories) VALUES (?, ?, ?, ?, ?)", (chat_id, name, shop, price, calories))
             added += 1
         conn.commit()
@@ -476,21 +481,21 @@ def handle_receipt_photo(message):
         file_info = bot.get_file(message.photo[-1].file_id)
         with open(photo_path, 'wb') as new_file:
             new_file.write(bot.download_file(file_info.file_path))
-            
+
         bot.edit_message_text("🧠 GigaChat анализирует позиции...", chat_id=chat_id, message_id=msg.message_id)
-        
+
         with GigaChat(credentials=GIGACHAT_CREDENTIALS, verify_ssl_certs=False, timeout=30.0) as giga:
             with open(photo_path, 'rb') as f:
                 uploaded = giga.upload_file(f, purpose="general")
             req = ChatCompletionRequest(
-                model="GigaChat-Max", 
+                model="GigaChat-Max",
                 messages=[ChatMessage(role="user", content="Распознай чек. Напиши каждый товар с новой строки: Название Цена. Если виден магазин (например Чижик или Магнит), добавь его в начало строки.", attachments=[uploaded.id])]
             )
             result_text = str(giga.chat.create(req).messages[0].content)
-            
+
         added = process_items_text(chat_id, result_text)
         bot.edit_message_text(f"✅ <b>Распознано и добавлено:</b> {added} позиций.\nОткройте 🛍 Каталог.", chat_id=chat_id, message_id=msg.message_id, parse_mode="HTML")
-        
+
     except Exception as e:
         bot.send_message(chat_id, f"❌ Ошибка нейросети: {e}")
     finally:
@@ -512,28 +517,28 @@ def set_budget(message):
     if len(parts) < 2:
         bot.reply_to(message, "⚠️ Укажите сумму бюджета. Пример: <code>/budget 2000</code>", parse_mode="HTML")
         return
-        
+
     clean_val = re.sub(r'\D', '', parts[1])
     if not clean_val:
         bot.reply_to(message, "⚠️ Укажите сумму бюджета числом. Пример: <code>/budget 2000</code>", parse_mode="HTML")
         return
-        
+
     val = int(clean_val)
     with get_db() as conn:
         trip = conn.execute("SELECT id FROM trips WHERE chat_id = ? AND status = 'active'", (chat_id,)).fetchone()
-        
+
         if not trip:
             user = get_user(chat_id)
             cursor = conn.cursor()
             cursor.execute(
-                "INSERT INTO trips (chat_id, date, status, budget, calorie_goal) VALUES (?, ?, 'active', ?, ?)", 
+                "INSERT INTO trips (chat_id, date, status, budget, calorie_goal) VALUES (?, ?, 'active', ?, ?)",
                 (chat_id, datetime.now().strftime("%d.%m.%Y %H:%M"), val, user['daily_kcal'])
             )
             conn.commit()
         else:
             conn.execute("UPDATE trips SET budget = ? WHERE chat_id = ? AND status = 'active'", (val, chat_id))
             conn.commit()
-            
+
     bot.reply_to(message, f"💳 <b>Бюджет на текущий поход установлен:</b> {val} руб.", parse_mode="HTML")
 
 @bot.message_handler(commands=['history'])
@@ -541,17 +546,17 @@ def show_history(message):
     with get_db() as conn:
         trips = conn.execute("SELECT * FROM trips WHERE chat_id = ? AND status = 'completed' ORDER BY id DESC LIMIT 3", (message.chat.id,)).fetchall()
 
-    if not trips:
-        bot.reply_to(message, "📭 История пуста.")
-        return
+        if not trips:
+            bot.reply_to(message, "📭 История пуста.")
+            return
 
-    text = "🧾 <b>Последние покупки:</b>\n\n"
-    for trip in trips:
-        text += f"📅 <b>{trip['date']}</b>\n<blockquote>"
-        items = get_db().execute("SELECT * FROM trip_items WHERE trip_id = ? AND status = 'bought'", (trip['id'],)).fetchall()
-        for item in items:
-            text += f"• {html.escape(item['name'])} — {item['price']}р\n"
-        text += f"</blockquote>💰 Итог: <b>{sum(i['price'] for i in items)} руб.</b>\n\n"
+        text = "🧾 <b>Последние покупки:</b>\n\n"
+        for trip in trips:
+            text += f"📅 <b>{trip['date']}</b>\n<blockquote>"
+            items = conn.execute("SELECT * FROM trip_items WHERE trip_id = ? AND status = 'bought'", (trip['id'],)).fetchall()
+            for item in items:
+                text += f"• {html.escape(item['name'])} — {item['price']}р\n"
+            text += f"</blockquote>💰 Итог: <b>{sum(i['price'] for i in items)} руб.</b>\n\n"
 
     bot.reply_to(message, text, parse_mode="HTML")
 
